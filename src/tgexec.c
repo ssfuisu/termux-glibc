@@ -2,13 +2,16 @@
  * tgexec - the exec layer behind termux-glibc ("tg") mode.
  *
  * The same source is built twice:
- *   libtg-glibc.so   loaded into glibc processes through GLIBC_LD_PRELOAD
+ *   libtg-glibc.so   loaded into glibc processes through GLIBC_LD_PRELOAD, and
+ *                    into musl ones (our musl loader reads the same variable)
  *   libtg-bionic.so  loaded into Android processes through LD_PRELOAD (-DTG_BIONIC)
  *
  * Android has no /lib/ld-linux-*.so, /bin/bash or /usr/bin/env, so the kernel
  * refuses ordinary Linux programs and scripts. Every exec*() / posix_spawn*()
  * call goes through plan_exec(), which
  *   - starts Linux glibc binaries through Termux's glibc loader,
+ *   - starts Linux musl binaries through our own musl loader,
+ *   - starts x86 binaries on ARM through box64, when it is installed,
  *   - maps /bin, /usr/bin, ... to $PREFIX/glibc/bin first, then $PREFIX/bin,
  *   - does the same for the interpreter in "#!" lines,
  *   - leaves everything else untouched.
@@ -35,13 +38,16 @@
 
 #define PFX  "/data/data/com.termux/files/usr"
 #define GPFX PFX "/glibc"
+#define TG_LIB PFX "/libexec/tg"
 
 #if defined(__aarch64__)
 # define NATIVE_MACHINE EM_AARCH64
 # define LDSO GPFX "/lib/ld-linux-aarch64.so.1"
+# define MUSL_LDSO TG_LIB "/ld-musl-aarch64.so.1"
 #elif defined(__x86_64__)
 # define NATIVE_MACHINE EM_X86_64
 # define LDSO GPFX "/lib/ld-linux-x86-64.so.2"
+# define MUSL_LDSO TG_LIB "/ld-musl-x86_64.so.1"
 #else
 # error "unsupported architecture"
 #endif
@@ -49,8 +55,9 @@
 #define EXPORT       __attribute__((visibility("default")))
 #define DEFAULT_PATH GPFX "/bin:" PFX "/bin:/system/bin"
 #define SELF_EXE     "/proc/self/exe"
-#define BIONIC_LIB   PFX "/libexec/tg/libtg-bionic.so"
-#define GLIBC_LIB    PFX "/libexec/tg/libtg-glibc.so"
+#define BIONIC_LIB   TG_LIB "/libtg-bionic.so"
+#define BOX64        GPFX "/bin/box64"
+#define GLIBC_LIB    TG_LIB "/libtg-glibc.so"
 #define MAX_SHEBANGS 4
 /* Room in front of argv: 2 slots per "#!" level and 4 for the loader. */
 #define ARGV_ROOM    (MAX_SHEBANGS * 2 + 4)
@@ -171,6 +178,8 @@ static const char *env_get(char *const *envp, const char *name)
 static char self_exe[PATH_MAX];
 
 #ifndef TG_BIONIC
+static int in_box64;
+
 static int is_self_exe(const char *path)
 {
 	if (!self_exe[0] || !path || !starts_with(path, "/proc/"))
@@ -197,7 +206,8 @@ __attribute__((constructor)) static void init_self_exe(void)
 	if (n <= 0)
 		return;
 	buf[n] = 0;
-	if (!starts_with(buf, GPFX "/lib/ld"))
+	in_box64 = !strcmp(buf, BOX64);
+	if (!starts_with(buf, GPFX "/lib/ld") && strcmp(buf, MUSL_LDSO))
 		return;
 	int fd = raw_open("/proc/self/cmdline", O_RDONLY);
 	if (fd < 0)
@@ -243,6 +253,7 @@ struct plan {
 	char path[MAX_SHEBANGS + 1][PATH_MAX]; /* mapped programs */
 	char line[MAX_SHEBANGS][256];          /* "#!" lines */
 	char preload[PATH_MAX];                /* a merged GLIBC_LD_PRELOAD */
+	char box64_arg0[PATH_MAX];             /* argv[0] for box64 */
 };
 
 /* /usr/bin/env -> $PREFIX/glibc/bin/env, else $PREFIX/bin/env, else as is. */
@@ -273,6 +284,8 @@ enum kind {
 	KIND_SCRIPT, /* starts with "#!" */
 	KIND_TERMUX, /* built for Termux's glibc, starts by itself */
 	KIND_LINUX,  /* built for ordinary Linux, needs our loader */
+	KIND_MUSL,   /* the same for musl (Alpine) */
+	KIND_BOX64,  /* x86 program on an ARM device */
 };
 
 /* Look at the start of a program. For scripts, line gets the "#!" line. */
@@ -294,6 +307,13 @@ static enum kind inspect(const char *file, char *line, size_t line_size)
 			*end = 0;
 		if (join(line, line_size, head.bytes + 2, "", ""))
 			kind = KIND_SCRIPT;
+#ifdef __aarch64__
+	/* e_machine is at the same place in 32-bit files. */
+	} else if (n >= (long)sizeof(Elf32_Ehdr) && !memcmp(head.bytes, ELFMAG, SELFMAG)
+		   && (head.elf.e_machine == EM_X86_64 || head.elf.e_machine == EM_386)) {
+		if (can_access(BOX64, X_OK))
+			kind = KIND_BOX64;
+#endif
 	} else if (n >= (long)sizeof(Elf64_Ehdr) && !memcmp(head.bytes, ELFMAG, SELFMAG)
 		   && head.elf.e_ident[EI_CLASS] == ELFCLASS64
 		   && head.elf.e_machine == NATIVE_MACHINE
@@ -313,6 +333,9 @@ static enum kind inspect(const char *file, char *line, size_t line_size)
 			interp[ph.p_filesz] = 0;
 			if (starts_with(base_name(interp), "ld-linux"))
 				kind = can_access(interp, X_OK) ? KIND_TERMUX : KIND_LINUX;
+			else if (starts_with(base_name(interp), "ld-musl-")
+				 && !can_access(interp, X_OK) && can_access(MUSL_LDSO, X_OK))
+				kind = KIND_MUSL;
 			break;
 		}
 	}
@@ -351,7 +374,7 @@ static void order_preload(char **envp, enum kind kind, char *buf, size_t size)
 }
 
 /* argv_buf needs count(argv) + ARGV_ROOM + 2 slots, envp_buf count(envp) +
- * 1. Everything lives on the caller's stack because the caller may be
+ * 2. Everything lives on the caller's stack because the caller may be
  * a vfork() child. */
 static void plan_exec(struct plan *p, const char *file, char *const *argv, char *const *envp,
 		      char **argv_buf, char **envp_buf)
@@ -394,7 +417,19 @@ static void plan_exec(struct plan *p, const char *file, char *const *argv, char 
 			continue;
 		}
 		order_preload(envp_buf, kind, p->preload, sizeof(p->preload));
-		if (kind == KIND_LINUX) {
+		drop_env(envp_buf, "BOX64_ARG0"); /* meant for one program only */
+		if (kind == KIND_BOX64) {
+			if (strcmp(argv0, file)
+			    && join(p->box64_arg0, sizeof(p->box64_arg0), "BOX64_ARG0=", argv0, "")) {
+				envc = count(envp_buf);
+				envp_buf[envc] = p->box64_arg0;
+				envp_buf[envc + 1] = NULL;
+			}
+			*args = (char *)file;
+			*--args = (char *)BOX64;
+			file = BOX64;
+		} else if (kind == KIND_LINUX || kind == KIND_MUSL) {
+			const char *loader = kind == KIND_MUSL ? MUSL_LDSO : LDSO;
 			/* The loader would look up a bare name as a library. */
 			if (!strchr(file, '/')) {
 				char *dot = p->path[MAX_SHEBANGS];
@@ -405,8 +440,8 @@ static void plan_exec(struct plan *p, const char *file, char *const *argv, char 
 			*args = (char *)file;
 			*--args = argv0;
 			*--args = (char *)"--argv0";
-			*--args = (char *)LDSO;
-			file = LDSO;
+			*--args = (char *)loader;
+			file = loader;
 		} else if ((starts_with(file, "/system/") && strcmp(file, "/system/bin/sh"))
 			   || starts_with(file, "/apex/") || starts_with(file, "/vendor/")) {
 			/* Android's own programs do not expect Termux libraries. */
@@ -424,7 +459,7 @@ static void plan_exec(struct plan *p, const char *file, char *const *argv, char 
 	struct plan p;                                                                     \
 	plan_exec(&p, file, argv, envp,                                                    \
 		  alloca((count(argv) + ARGV_ROOM + 2) * sizeof(char *)),                  \
-		  alloca((count(envp) + 1) * sizeof(char *)))
+		  alloca((count(envp) + 2) * sizeof(char *)))
 
 static int do_exec(const char *file, char *const *argv, char *const *envp)
 {
@@ -728,6 +763,19 @@ EXPORT char *__realpath_chk(const char *path, char *resolved, size_t size)
 EXPORT char *canonicalize_file_name(const char *path)
 {
 	return realpath(path, NULL);
+}
+
+/* box64 0.4.4 reads 52 bytes into a 20 byte buffer (FileIsShell) whenever an
+ * x86 program starts something that is not x86, and glibc aborts it. Reading
+ * nothing instead makes box64 leave the program to execve(), hence to us. */
+EXPORT size_t __fread_chk(void *buf, size_t buf_size, size_t size, size_t n, FILE *f)
+{
+	size_t total;
+	if (!__builtin_mul_overflow(size, n, &total) && total <= buf_size)
+		return fread(buf, size, n, f);
+	if (in_box64)
+		return 0;
+	return NEXT(__fread_chk)(buf, buf_size, size, n, f);
 }
 
 #endif

@@ -1,13 +1,22 @@
 #!/bin/sh
-# Rebuild lib/<arch>/*.so on a Linux machine.
-# Needs gcc (x86_64) and gcc-aarch64-linux-gnu.
+# Rebuild lib/<arch>/ on a Linux machine: build.sh [--musl] [ARCH...]
+# --musl also rebuilds the musl loader, which rarely changes.
+# Needs gcc for each architecture (gcc-aarch64-linux-gnu, ...).
 set -eu
 cd "$(dirname "$0")"
+
+musl=no
+if [ "${1-}" = --musl ]; then
+	musl=yes
+	shift
+fi
+[ $# -gt 0 ] || set -- aarch64 x86_64
+[ $musl = no ] || ./build-musl.sh "$@"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-for arch in aarch64 x86_64; do
+for arch; do
 	cc=$arch-linux-gnu-gcc
 	out=../lib/$arch
 	mkdir -p "$out"
@@ -29,4 +38,4 @@ for arch in aarch64 x86_64; do
 done
 
 cd ../lib
-sha256sum ./*/*.so | tee SHA256SUMS
+sha256sum ./*/*.so* | tee SHA256SUMS

@@ -1,0 +1,42 @@
+name: test
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '17 4 * * 1' # Termux packages change underneath us
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: >
+          shellcheck -x -S warning -s bash install.sh bin/tg libexec/shell libexec/tgrc
+          libexec/*.sh libexec/bin/* src/*.sh tests/*.sh
+      - name: Versions agree
+        run: test "$(sed -n 's/^TG_VERSION=//p' install.sh)" = "$(sed -n 's/^TG_VERSION=//p' bin/tg)"
+      - name: Checksums agree
+        run: cd lib && sha256sum -c SHA256SUMS
+
+  termux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04, cross: gcc-aarch64-linux-gnu }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, cross: gcc-x86-64-linux-gnu }
+    name: termux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ${{ matrix.cross }}
+      - name: Test the libraries in lib/
+        run: tests/run.sh ${{ matrix.arch }}
+      - name: Test libraries built from source
+        run: |
+          src/build.sh --musl ${{ matrix.arch }}
+          tests/run.sh ${{ matrix.arch }}

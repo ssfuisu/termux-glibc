@@ -1,0 +1,24 @@
+#!/data/data/com.termux/files/usr/glibc/bin/bash
+# $SHELL in tg mode, so that tmux, editors etc. open the same shell as "tg".
+# TG_SHELL picks bash (default), zsh or fish.
+here=/data/data/com.termux/files/usr/libexec/tg
+name=${TG_SHELL:-bash}
+if ! program=$(type -P "$name"); then
+	echo "tg: $name kurulu değil (pkg install $name), bash açılıyor" >&2
+	name=bash program=$(type -P bash)
+fi
+
+for arg; do
+	case $arg in
+		-i | -l | --login | --interactive) ;;
+		*) exec "$program" "$@" ;; # a command or script: nothing to set up
+	esac
+done
+case $name in
+	zsh)
+		export TG_ZDOTDIR=${ZDOTDIR-} ZDOTDIR=$here/zsh
+		exec "$program"
+		;;
+	fish) exec "$program" -C "source $here/tg.fish" ;;
+	*) exec "$program" --rcfile "$here/tgrc" ;;
+esac

@@ -2,11 +2,13 @@
 # termux-glibc kurucusu:
 #   curl -fsSL https://raw.githubusercontent.com/ssfuisu/termux-glibc/main/install.sh | bash
 
+TG_VERSION=1.1.0
+
 # Everything is in main() so a download that is cut short runs nothing.
 main() {
 	set -euo pipefail
 
-	local repo=ssfuisu/termux-glibc ref=${TG_REF:-main}
+	local repo=ssfuisu/termux-glibc ref=${TG_REF:-v$TG_VERSION}
 	local pfx=/data/data/com.termux/files/usr
 	local dest=$pfx/libexec/tg arch src='' f
 
@@ -34,34 +36,38 @@ main() {
 
 	install_packages
 
-	# Run from a checkout: use its files. Otherwise download them.
-	if [ -n "${BASH_SOURCE[0]-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/share/tgrc" ]; then
-		src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-	fi
+	# Run from a checkout: use its files. Otherwise download the release.
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
-	say "tg dosyaları alınıyor"
-	for f in bin/tg share/tgrc lib/SHA256SUMS "lib/$arch/libtg-glibc.so" "lib/$arch/libtg-bionic.so"; do
-		mkdir -p "$tmp/$(dirname "$f")"
-		if [ -n "$src" ]; then
-			cp "$src/$f" "$tmp/$f"
-		else
-			curl -fsSL --retry 3 -o "$tmp/$f" "https://raw.githubusercontent.com/$repo/$ref/$f" \
-				|| die "indirilemedi: $f"
-		fi
-	done
-	(cd "$tmp/lib" && grep "/$arch/" SHA256SUMS | sha256sum -c --quiet) || die "dosya doğrulaması başarısız"
+	if [ -n "${BASH_SOURCE[0]-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/libexec/tgrc" ]; then
+		src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+	else
+		say "tg indiriliyor ($ref)"
+		curl -fsSL --retry 3 -o "$tmp/tg.tar.gz" "https://codeload.github.com/$repo/tar.gz/$ref" \
+			|| die "indirilemedi: $ref"
+		mkdir "$tmp/src"
+		tar -xzf "$tmp/tg.tar.gz" -C "$tmp/src" --strip-components=1 || die "arşiv açılamadı"
+		src=$tmp/src
+	fi
+	(cd "$src/lib" && grep "/$arch/" SHA256SUMS | sha256sum -c --quiet) || die "dosya doğrulaması başarısız"
 
 	# Rename into place: running programs may have the old files mapped.
-	mkdir -p "$dest"
-	put() {
+	mkdir -p "$dest/bin" "$dest/zsh" "$dest/musl"
+	put() { # mode, source, destination
 		install -m "$1" "$2" "$3.new"
 		mv -f "$3.new" "$3"
 	}
-	put 600 "$tmp/lib/$arch/libtg-glibc.so" "$dest/libtg-glibc.so"
-	put 600 "$tmp/lib/$arch/libtg-bionic.so" "$dest/libtg-bionic.so"
-	put 600 "$tmp/share/tgrc" "$dest/tgrc"
-	put 700 "$tmp/bin/tg" "$pfx/bin/tg"
+	for f in tgrc tg.fish zsh/.zshenv zsh/.zshrc pkg.sh why.sh get.sh musl_lib.sh; do
+		put 600 "$src/libexec/$f" "$dest/$f"
+	done
+	put 700 "$src/libexec/shell" "$dest/shell"
+	for f in pkg apt apt-get dpkg; do
+		put 700 "$src/libexec/bin/pkg" "$dest/bin/$f"
+	done
+	put 600 "$src/lib/$arch/libtg-glibc.so" "$dest/libtg-glibc.so"
+	put 600 "$src/lib/$arch/libtg-bionic.so" "$dest/libtg-bionic.so"
+	put 700 "$src/lib/$arch/ld-musl-$arch.so.1" "$dest/ld-musl-$arch.so.1"
+	put 700 "$src/bin/tg" "$pfx/bin/tg"
 
 	say "Kontrol ediliyor"
 	"$pfx/bin/tg" --doctor || die "kurulum tamamlandı ama kontrol başarısız oldu"
@@ -72,8 +78,9 @@ install_packages() {
 	local want=(
 		glibc-runner bash-glibc coreutils-glibc util-linux-glibc findutils-glibc grep-glibc
 		sed-glibc tar-glibc which-glibc less-glibc curl-glibc ca-certificates-glibc
-		gcc-libs-glibc zlib-glibc openssl-glibc
+		gcc-libs-glibc zlib-glibc openssl-glibc proot unzip
 	)
+	[ "$arch" != aarch64 ] || want+=(box64-glibc)
 	local missing=() p
 	export DEBIAN_FRONTEND=noninteractive
 	installed() { [ "$(dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null)" = installed ]; }

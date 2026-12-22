@@ -26,8 +26,8 @@ int main(int argc, char **argv)
 		fseek(f, 0, SEEK_END);
 		printf("%s %d %d\n", link, realpath("/proc/self/exe", real) && !strcmp(link, real),
 		       ok && size == ftell(f));
-	} else if (!strcmp(mode, "resolv")) {
-		puts(fopen("/etc/resolv.conf", "r") ? "yes" : "no");
+	} else if (!strcmp(mode, "open")) {
+		puts(fopen(argv[2], "r") ? "yes" : "no");
 	} else if (!strcmp(mode, "system")) {
 		return system(argv[2]) != 0;
 	} else if (!strcmp(mode, "reexec")) {

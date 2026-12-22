@@ -1,0 +1,36 @@
+# shellcheck shell=bash
+# bash in tg mode. Personal additions go to ~/.tgrc.
+
+shopt -s histappend histverify checkwinsize
+HISTCONTROL=ignoreboth
+PROMPT_DIRTRIM=2
+PS1='\[\e[0;32m\]\w\[\e[0m\] \[\e[0;97m\]tg\[\e[0m\] '
+
+# After a program could not be started, say why.
+_tg_after() {
+	local status=$? number command
+	hash -r # "pkg install" may have added a glibc version of a known command
+	((status == 126 || status == 127)) || return
+	read -r number command _ <<<"$(HISTTIMEFORMAT='' history 1)"
+	[[ $number != "${_tg_seen-}" ]] || return
+	_tg_seen=$number
+	command=$(type -P -- "$command") && command tg --why -q "$command"
+}
+PROMPT_COMMAND=(_tg_after "${PROMPT_COMMAND[@]}")
+
+# A plain "bash" stays in tg mode, prompt included.
+bash() {
+	if (($#)); then command bash "$@"; else "$SHELL"; fi
+}
+
+if [[ -x $APP_PREFIX/libexec/termux/command-not-found ]]; then
+	command_not_found_handle() {
+		"$APP_PREFIX/libexec/termux/command-not-found" "$1"
+		return 127
+	}
+fi
+
+if [[ -r ~/.tgrc ]]; then
+	# shellcheck source=/dev/null
+	. ~/.tgrc
+fi
