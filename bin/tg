@@ -1,0 +1,124 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# tg - Termux'ta glibc modu. https://github.com/ssfuisu/termux-glibc
+
+TG_VERSION=1.0.0
+TG_REPO=ssfuisu/termux-glibc
+PFX=/data/data/com.termux/files/usr
+GPFX=$PFX/glibc
+TG_LIB=$PFX/libexec/tg
+
+die() {
+	echo "tg: $*" >&2
+	exit 1
+}
+
+usage() {
+	cat <<-HELP
+	tg $TG_VERSION - Termux'ta glibc modu
+
+	  tg                   glibc moduna gir (çıkmak için: exit)
+	  tg KOMUT [ARG...]    tek bir komutu glibc modunda çalıştır
+	  tg -c 'KOMUTLAR'     bir kabuk satırını glibc modunda çalıştır
+	  tg -n KOMUT [ARG...] glibc modundayken normal Termux ortamında çalıştır
+
+	  tg --doctor          kurulumu kontrol et
+	  tg --update          son sürüme güncelle
+	  tg --uninstall       tg'yi kaldır (paketlere dokunmaz)
+	  tg --version | --help
+	HELP
+}
+
+# Two loaders, two variables: glibc programs read GLIBC_LD_PRELOAD (it wins
+# over LD_PRELOAD), Android programs only know LD_PRELOAD.
+enter_glibc() {
+	[ "${TG_MODE-}" = 1 ] && return
+	[ -x "$GPFX/bin/bash" ] || die "glibc paketleri bulunamadı, kurulumu tekrar çalıştır"
+	[ -r "$TG_LIB/libtg-glibc.so" ] || die "$TG_LIB eksik, kurulumu tekrar çalıştır"
+
+	export TG_MODE=1
+	export TG_OLD_PATH=$PATH TG_OLD_LD_PRELOAD=${LD_PRELOAD-} TG_OLD_SHELL=${SHELL-}
+	export PATH=$GPFX/bin:$PATH
+	export SHELL=$GPFX/bin/bash
+	export GLIBC_LD_PRELOAD=$TG_LIB/libtg-glibc.so
+	export LD_PRELOAD=$TG_LIB/libtg-bionic.so
+	# What grun expects to find inside its own shell.
+	export APP_PREFIX=$PFX GLIBC_PREFIX=$GPFX RUNNING_IN_GLIBC_RUNNER=true DEBUG_LEVEL_STRACE=0
+
+	export LANG=${LANG:-en_US.UTF-8}
+	[ "$LANG" = en_US.UTF-8 ] && [ ! -d "$GPFX/lib/locale/en_US.utf8" ] && LANG=C.UTF-8
+	# Static programs (Go) cannot be redirected to Termux's certificates.
+	if [ -z "${SSL_CERT_FILE-}" ] && [ -r "$GPFX/etc/ssl/certs/ca-certificates.crt" ]; then
+		export SSL_CERT_FILE=$GPFX/etc/ssl/certs/ca-certificates.crt
+	fi
+}
+
+leave_glibc() {
+	[ "${TG_MODE-}" = 1 ] || return
+	export PATH=$TG_OLD_PATH LD_PRELOAD=$TG_OLD_LD_PRELOAD SHELL=$TG_OLD_SHELL
+	[ -n "$LD_PRELOAD" ] || unset LD_PRELOAD
+	[ -n "$SHELL" ] || unset SHELL
+	[ "${SSL_CERT_FILE-}" = "$GPFX/etc/ssl/certs/ca-certificates.crt" ] && unset SSL_CERT_FILE
+	unset TG_MODE TG_OLD_PATH TG_OLD_LD_PRELOAD TG_OLD_SHELL GLIBC_LD_PRELOAD
+	unset APP_PREFIX GLIBC_PREFIX RUNNING_IN_GLIBC_RUNNER DEBUG_LEVEL_STRACE
+}
+
+doctor() {
+	local bad=0 out
+	check() { # description, command...
+		local what=$1
+		shift
+		if out=$("$@" 2>&1); then
+			echo "  [ok]   $what${out:+: ${out%%$'\n'*}}"
+		else
+			echo "  [HATA] $what${out:+: ${out%%$'\n'*}}"
+			bad=1
+		fi
+	}
+	echo "tg $TG_VERSION, $(dpkg --print-architecture), Android $(getprop ro.build.version.release 2>/dev/null)"
+	check "glibc-runner" command -v grun
+	check "exec katmanı" test -r "$TG_LIB/libtg-glibc.so" -a -r "$TG_LIB/libtg-bionic.so"
+	enter_glibc
+	check "glibc" "$GPFX/bin/bash" -c 'getconf GNU_LIBC_VERSION'
+	check "/usr/bin/env" "$GPFX/bin/bash" -c '/usr/bin/env true'
+	check "/bin/bash" "$GPFX/bin/bash" -c '/bin/bash -c "echo \$BASH"'
+	check "Termux komutları" "$GPFX/bin/bash" -c 'dpkg --version'
+	return $bad
+}
+
+case ${1-} in
+	'')
+		[ "${TG_MODE-}" = 1 ] && die "zaten glibc modundasın (çıkmak için: exit)"
+		enter_glibc
+		exec "$GPFX/bin/bash" --rcfile "$TG_LIB/tgrc" -i
+		;;
+	-h | --help) usage ;;
+	-v | --version) echo "tg $TG_VERSION" ;;
+	-c)
+		[ $# -ge 2 ] || die "-c için komut gerekli"
+		enter_glibc
+		exec "$GPFX/bin/bash" "$@"
+		;;
+	-n | --native)
+		shift
+		[ $# -gt 0 ] || die "-n için komut gerekli"
+		leave_glibc
+		exec "$@"
+		;;
+	--doctor) doctor ;;
+	--update)
+		leave_glibc
+		set -o pipefail
+		curl -fsSL "https://raw.githubusercontent.com/$TG_REPO/${TG_REF:-main}/install.sh" | bash
+		;;
+	--uninstall)
+		rm -rf "$TG_LIB"
+		rm -f "$PFX/bin/tg"
+		echo "tg kaldırıldı. glibc paketleri duruyor; istersen: pkg uninstall glibc-runner"
+		;;
+	-*) die "bilinmeyen seçenek: $1 (yardım: tg --help)" ;;
+	*)
+		enter_glibc
+		# shellcheck disable=SC2016
+		exec "$GPFX/bin/bash" -c 'exec "$@"' tg "$@"
+		;;
+esac

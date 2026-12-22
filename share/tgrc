@@ -1,0 +1,49 @@
+# shellcheck shell=bash
+# Interactive shell setup for tg mode. Personal additions go to ~/.tgrc.
+
+shopt -s histappend histverify checkwinsize
+HISTCONTROL=ignoreboth
+PROMPT_DIRTRIM=2
+PS1='\[\e[0;32m\]\w\[\e[0m\] \[\e[0;97m\]tg\[\e[0m\] '
+
+# The package manager must not run on the glibc it may be replacing, so it
+# runs in the plain Termux environment. "install" prefers NAME-glibc packages.
+_tg_pkg() {
+	local tool=$1 installing=0 arg args=()
+	shift
+	for arg; do
+		if [[ $arg == -* ]]; then
+			:
+		elif ((!installing)); then
+			case $arg in
+				install | i | in | ins | inst | insta | instal | add | reinstall) installing=1 ;;
+				*) break ;;
+			esac
+		elif [[ $arg =~ ^[a-z0-9][a-z0-9+.-]*$ && $arg != *-glibc ]] \
+			&& command tg -n apt-cache show "$arg-glibc" &>/dev/null; then
+			echo "tg: $arg -> $arg-glibc (Termux sürümü için: tg -n $tool install $arg)"
+			arg=$arg-glibc
+		fi
+		args+=("$arg")
+	done
+	((installing)) || args=("$@")
+	command tg -n "$tool" "${args[@]}"
+	local status=$?
+	hash -r
+	return $status
+}
+pkg() { _tg_pkg pkg "$@"; }
+apt() { _tg_pkg apt "$@"; }
+apt-get() { _tg_pkg apt-get "$@"; }
+dpkg() { command tg -n dpkg "$@"; }
+
+if [[ -x $APP_PREFIX/libexec/termux/command-not-found ]]; then
+	command_not_found_handle() {
+		command tg -n "$APP_PREFIX/libexec/termux/command-not-found" "$1"
+	}
+fi
+
+if [[ -r ~/.tgrc ]]; then
+	# shellcheck source=/dev/null
+	. ~/.tgrc
+fi

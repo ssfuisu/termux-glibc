@@ -1,0 +1,4 @@
+b5683cb41eeff9101b8e4175d075bf8069a8f91d4aeb964fa46f800f7323e8f9  ./aarch64/libtg-bionic.so
+564fdfc7d3d273824c5126d8353ec9ab4c3c3ad68eb850d83560740e47a734bb  ./aarch64/libtg-glibc.so
+c56b71453b9da80dc6b306690246d8a73fcafb37c6154977bfb0bae3e1743334  ./x86_64/libtg-bionic.so
+4aa540e24ca27ea1b2641ba9185493fc07e7dfc10c628cf5ff626ccf5a6daddc  ./x86_64/libtg-glibc.so
