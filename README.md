@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/ssfuisu/termux-glibc/main/install.s
 ```
 
 Eksik paketleri (`glibc-repo`, `glibc-runner`, `coreutils-glibc`, `libstdc++` vb.)
-kendisi kurar.
+kendisi kurar. İndirme yaklaşık 90 MB, kurulu hali yaklaşık 430 MB.
 
 - Termux **F-Droid veya GitHub** sürümü olmalı. Google Play sürümü glibc çalıştıramaz.
 - Mimari `aarch64` veya `x86_64` olmalı.
