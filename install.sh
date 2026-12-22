@@ -8,7 +8,7 @@ TG_VERSION=1.1.0
 main() {
 	set -euo pipefail
 
-	local repo=ssfuisu/termux-glibc ref=${TG_REF:-v$TG_VERSION}
+	local repo=ssfuisu/termux-glibc ref=${TG_REF:-main}
 	local pfx=/data/data/com.termux/files/usr
 	local dest=$pfx/libexec/tg arch src='' f
 
@@ -42,7 +42,7 @@ main() {
 	if [ -n "${BASH_SOURCE[0]-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/libexec/tgrc" ]; then
 		src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 	else
-		say "tg indiriliyor ($ref)"
+		say "tg $TG_VERSION indiriliyor ($ref)"
 		curl -fsSL --retry 3 -o "$tmp/tg.tar.gz" "https://codeload.github.com/$repo/tar.gz/$ref" \
 			|| die "indirilemedi: $ref"
 		mkdir "$tmp/src"

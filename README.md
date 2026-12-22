@@ -123,8 +123,9 @@ tests/run.sh aarch64      # x86_64 makinede qemu-user binfmt gerekir
 ```
 
 Her değişiklik GitHub Actions'ta iki mimaride de test edilir. Yeni sürüm için
-`TG_VERSION` değerini hem `install.sh` hem `bin/tg` içinde artır, `main`'e gönder ve
-`vX.Y.Z` etiketini ekle; `install.sh` o etiketi indirir.
+`TG_VERSION` değerini hem `install.sh` hem `bin/tg` içinde artırıp `main`'e gönder;
+`tg --update` yeni sürümü bu numaradan anlar. Belirli bir dalı, etiketi veya commit'i
+kurmak için: `curl ... | TG_REF=ad bash`.
 
 ## Lisans
 
